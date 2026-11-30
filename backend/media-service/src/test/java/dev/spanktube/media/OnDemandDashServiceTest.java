@@ -367,11 +367,107 @@ class OnDemandDashServiceTest {
         assertThat(service.segment(source, cache, "local", "init-a1.m4s", null, List.of(sidecar)).exists()).isTrue();
         assertThat(service.segment(source, cache, "local", "gop-a1-00001.m4s", null, List.of(sidecar)).exists()).isTrue();
         assertThat(service.segment(source, cache, "local", "subtitle-1.vtt", null, List.of(sidecar)).exists()).isTrue();
+        assertThat(service.segment(source, cache, "local", "subtitle-1.ass", null, List.of(sidecar)).exists()).isTrue();
+        assertThat(cache.resolve("subtitle-1.ass")).hasContent("ass");
         assertThat(initialized).containsExactly(1);
         assertThat(fragmented).containsExactly(1);
         assertThat(converted).containsExactly(sidecar);
         javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(new java.io.ByteArrayInputStream(manifest.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void exposesEmbeddedAssAndFontsWithoutWebVttConversion() throws Exception {
+        OnDemandDashService service = new OnDemandDashService(mock(PlaybackLogService.class), new ObjectMapper(),
+                "ffmpeg", "ffprobe") {
+            @Override
+            MediaIndex probe(Path source) {
+                return new MediaIndex(List.of(0.0, 2.0), 3.0,
+                        new StreamMetadata("h264", "High", 40, 640, 360, "25/1"),
+                        new StreamMetadata("aac", "", -99, 0, 0, ""), 1000,
+                        List.of(new SubtitleMetadata("en", "Styled", 0, null, "ass")), List.of(),
+                        List.of(new FontMetadata(5, "Custom.ttf", "font/ttf")));
+            }
+
+            @Override
+            void createAssSubtitle(Path source, int track, Path output) {
+                try {
+                    Files.writeString(output, "original-ass");
+                } catch (IOException error) {
+                    throw new AssertionError(error);
+                }
+            }
+
+            @Override
+            void createFont(Path source, int track, Path output) {
+                try {
+                    Files.writeString(output, "embedded-font");
+                } catch (IOException error) {
+                    throw new AssertionError(error);
+                }
+            }
+        };
+        Path source = Files.writeString(directory.resolve("styled.mkv"), "source");
+        Path cache = directory.resolve("cache");
+
+        assertThat(service.segment(source, cache, "local", "subtitle-0.ass", null).exists()).isTrue();
+        assertThat(service.segment(source, cache, "local", "fonts.json", null).exists()).isTrue();
+        assertThat(service.segment(source, cache, "local", "font-0.bin", null).exists()).isTrue();
+        assertThat(cache.resolve("subtitle-0.ass")).hasContent("original-ass");
+        assertThat(cache.resolve("fonts.json")).hasContent("[\"font-0.bin\"]");
+        assertThat(cache.resolve("font-0.bin")).hasContent("embedded-font");
+    }
+
+    @Test
+    void reusesEmbeddedAssExtractionForWebVttFallback() throws Exception {
+        AtomicInteger extractions = new AtomicInteger();
+        AtomicInteger conversions = new AtomicInteger();
+        OnDemandDashService service = new OnDemandDashService(mock(PlaybackLogService.class), new ObjectMapper(),
+                "ffmpeg", "ffprobe") {
+            @Override
+            MediaIndex probe(Path source) {
+                return new MediaIndex(List.of(0.0, 2.0), 3.0,
+                        new StreamMetadata("h264", "High", 40, 640, 360, "25/1"),
+                        new StreamMetadata("aac", "", -99, 0, 0, ""), 1000,
+                        List.of(new SubtitleMetadata("en", "Styled", 0, null, "ass")), List.of());
+            }
+
+            @Override
+            void createAssSubtitle(Path source, int track, Path output) {
+                try {
+                    extractions.incrementAndGet();
+                    Files.writeString(output, "original-ass");
+                } catch (IOException error) {
+                    throw new AssertionError(error);
+                }
+            }
+
+            @Override
+            void createExternalSubtitle(Path source, Path output) {
+                try {
+                    conversions.incrementAndGet();
+                    assertThat(source).hasContent("original-ass");
+                    Files.writeString(output, "fallback-vtt");
+                } catch (IOException error) {
+                    throw new AssertionError(error);
+                }
+            }
+
+            @Override
+            void createSubtitle(Path source, int track, Path output) {
+                throw new AssertionError("WebVTT must not be extracted from the MKV a second time");
+            }
+        };
+        Path source = Files.writeString(directory.resolve("styled.mkv"), "source");
+        Path cache = directory.resolve("cache");
+
+        assertThat(service.segment(source, cache, "local", "subtitle-0.ass", null).exists()).isTrue();
+        assertThat(service.segment(source, cache, "local", "subtitle-0.vtt", null).exists()).isTrue();
+        assertThat(service.segment(source, cache, "local", "subtitle-0.vtt", null).exists()).isTrue();
+        assertThat(cache.resolve("subtitle-0.ass")).hasContent("original-ass");
+        assertThat(cache.resolve("subtitle-0.vtt")).hasContent("fallback-vtt");
+        assertThat(extractions).hasValue(1);
+        assertThat(conversions).hasValue(1);
     }
 
     private static class TestService extends OnDemandDashService {

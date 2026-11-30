@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type shaka from "shaka-player/dist/shaka-player.compiled.js";
 import type { SponsorSegment } from "./types";
 import { PlayerSettingsMenu } from "./PlayerSettingsMenu";
+import { readSubtitlePreference, writeSubtitlePreference } from "./subtitlePreferences";
 
 type QualityTrack = ReturnType<shaka.Player["getVariantTracks"]>[number];
 
@@ -43,12 +44,13 @@ function formatDuration(seconds: number): string {
     : `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
-export function PlayerControls({ video, player, position, sponsorSegments, autoplay, qualityTracks,
+export function PlayerControls({ video, player, position, preferenceKey, sponsorSegments, autoplay, qualityTracks,
   selectedQuality, playbackRate, theater, onTogglePlayback, onSeek, onSelectQuality, onPlaybackRateChange,
   onToggleAutoplay, onToggleTheater, onInteraction, onError }: {
   video: HTMLVideoElement;
   player: shaka.Player | null;
   position: number;
+  preferenceKey: string;
   sponsorSegments: SponsorSegment[];
   autoplay: boolean;
   qualityTracks: QualityTrack[];
@@ -174,6 +176,33 @@ export function PlayerControls({ video, player, position, sponsorSegments, autop
   }, [player]);
 
   useEffect(() => {
+    if (!player) return;
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      const preference = readSubtitlePreference(preferenceKey);
+      if (!preference) {
+        restored = true;
+        return;
+      }
+      if (preference === "off") {
+        restored = true;
+        player.setTextTrackVisibility(false);
+        return;
+      }
+      const track = player.getTextTracks().find(candidate =>
+        (candidate.originalTextId || String(candidate.id)) === preference);
+      if (!track) return;
+      restored = true;
+      player.selectTextTrack(track);
+      player.setTextTrackVisibility(true);
+    };
+    restore();
+    player.addEventListener("trackschanged", restore);
+    return () => player.removeEventListener("trackschanged", restore);
+  }, [player, preferenceKey]);
+
+  useEffect(() => {
     const sync = () => setFullscreen(document.fullscreenElement === video.closest(".video-frame"));
     document.addEventListener("fullscreenchange", sync);
     sync();
@@ -201,12 +230,14 @@ export function PlayerControls({ video, player, position, sponsorSegments, autop
   const changeSubtitles = (value: string) => {
     if (!player) return;
     if (value === "off") {
+      writeSubtitlePreference(preferenceKey, "off");
       player.setTextTrackVisibility(false);
       setSelectedSubtitle("off");
       return;
     }
     const track = subtitleTracks.find(candidate => String(candidate.id) === value);
     if (track) {
+      writeSubtitlePreference(preferenceKey, track.originalTextId || String(track.id));
       player.selectTextTrack(track);
       player.setTextTrackVisibility(true);
       setSelectedSubtitle(value);

@@ -62,6 +62,8 @@ class LocalFileController {
                 .then(Mono.fromCallable(() -> {
                     FileSystemResource file = playback.segment(fileId, filename);
                     MediaType type = filename.endsWith(".vtt") ? MediaType.parseMediaType("text/vtt")
+                            : filename.endsWith(".ass") ? MediaType.parseMediaType("text/x-ass")
+                            : filename.endsWith(".json") ? MediaType.APPLICATION_JSON
                             : filename.endsWith(".m4s") ? MediaType.parseMediaType("video/mp4")
                             : MediaType.APPLICATION_OCTET_STREAM;
                     return ResponseEntity.ok()

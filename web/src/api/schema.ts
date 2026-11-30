@@ -3430,7 +3430,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Lazily generated fMP4 segment or WebVTT subtitle */
+            /** @description Lazily generated fMP4, WebVTT fallback, original ASS/SSA, font list or embedded font */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3438,6 +3438,9 @@ export interface operations {
                 content: {
                     "video/mp4": string;
                     "text/vtt": string;
+                    "text/x-ass": string;
+                    "application/json": string[];
+                    "application/octet-stream": string;
                 };
             };
             403: components["responses"]["Error"];

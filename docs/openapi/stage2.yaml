@@ -895,12 +895,18 @@ paths:
           schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' }
       responses:
         '200':
-          description: Lazily generated fMP4 segment or WebVTT subtitle
+          description: Lazily generated fMP4, WebVTT fallback, original ASS/SSA, font list or embedded font
           content:
             video/mp4:
               schema: { type: string, format: binary }
             text/vtt:
               schema: { type: string }
+            text/x-ass:
+              schema: { type: string }
+            application/json:
+              schema: { type: array, items: { type: string } }
+            application/octet-stream:
+              schema: { type: string, format: binary }
         '403':
           $ref: '#/components/responses/Error'
   /api/v1/admin/users/{username}/local-files-access:

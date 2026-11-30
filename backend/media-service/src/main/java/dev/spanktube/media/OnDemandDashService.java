@@ -102,24 +102,58 @@ class OnDemandDashService {
         if (fresh(output, source)) {
             return new FileSystemResource(output);
         }
-        Object lock = locks.computeIfAbsent(directory + "/" + filename, key -> new Object());
+        String lockName = filename.matches("subtitle-\\d+\\.(vtt|ass)")
+                ? filename.substring(0, filename.lastIndexOf('.')) : filename;
+        Object lock = locks.computeIfAbsent(directory + "/" + lockName, key -> new Object());
         synchronized (lock) {
             if (fresh(output, source)) {
                 return new FileSystemResource(output);
             }
             MediaIndex index = indexes.get(directory.toString());
             Path temporary = directory.resolve(filename + ".tmp");
-            if (filename.matches("subtitle-\\d+\\.vtt")) {
-                int subtitle = Integer.parseInt(filename.substring(9, filename.length() - 4));
+            if ("fonts.json".equals(filename)) {
+                List<String> fonts = new ArrayList<>();
+                for (int font = 0; font < index.fonts().size(); font++) {
+                    fonts.add("font-" + font + ".bin");
+                }
+                Files.writeString(temporary, objectMapper.writeValueAsString(fonts), StandardCharsets.UTF_8);
+            } else if (filename.matches("subtitle-\\d+\\.(vtt|ass)")) {
+                int extension = filename.lastIndexOf('.');
+                int subtitle = Integer.parseInt(filename.substring(9, extension));
                 if (subtitle < 0 || subtitle >= index.subtitles().size()) {
                     throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Archive subtitle not found");
                 }
                 SubtitleMetadata metadata = index.subtitles().get(subtitle);
-                if (metadata.externalSource() != null) {
+                boolean ass = filename.endsWith(".ass");
+                if (ass && !metadata.ass()) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "ASS subtitle not found");
+                }
+                if (metadata.ass() && metadata.externalSource() == null) {
+                    Path assOutput = directory.resolve("subtitle-" + subtitle + ".ass");
+                    if (!fresh(assOutput, source)) {
+                        Path assTemporary = assOutput.resolveSibling(assOutput.getFileName() + ".tmp");
+                        createAssSubtitle(source, embeddedSubtitleTrack(index, subtitle), assTemporary);
+                        Files.move(assTemporary, assOutput, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    if (!ass) {
+                        createExternalSubtitle(assOutput, temporary);
+                        Files.move(temporary, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    return new FileSystemResource(output);
+                }
+                if (ass) {
+                    Files.copy(metadata.externalSource(), temporary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } else if (metadata.externalSource() != null) {
                     createExternalSubtitle(metadata.externalSource(), temporary);
                 } else {
                     createSubtitle(source, embeddedSubtitleTrack(index, subtitle), temporary);
                 }
+            } else if (filename.matches("font-\\d+\\.bin")) {
+                int font = Integer.parseInt(filename.substring(5, filename.length() - 4));
+                if (font < 0 || font >= index.fonts().size()) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Embedded font not found");
+                }
+                createFont(source, index.fonts().get(font).track(), temporary);
             } else if (INIT.matcher(filename).matches()) {
                 Matcher matcher = INIT.matcher(filename);
                 matcher.matches();
@@ -157,8 +191,8 @@ class OnDemandDashService {
     MediaIndex probe(Path source) {
         try {
             JsonNode metadata = objectMapper.readTree(run(List.of(ffprobe, "-v", "error",
-                    "-show_entries", "format=duration,size:stream=codec_type,codec_name,profile,level,width,height,"
-                            + "pix_fmt,sample_rate,avg_frame_rate:stream_tags=language,title",
+                    "-show_entries", "format=duration,size:stream=index,codec_type,codec_name,profile,level,width,height,"
+                            + "pix_fmt,sample_rate,avg_frame_rate:stream_tags=language,title,filename,mimetype",
                     "-of", "json", source.toString()), PROBE_TIMEOUT));
             List<Double> keyframes;
             try {
@@ -178,7 +212,7 @@ class OnDemandDashService {
             return new MediaIndex(List.copyOf(keyframes), duration,
                     stream(metadata, "video"), audio.isEmpty() ? null : audio.getFirst(),
                     metadata.path("format").path("size").asLong(0), subtitleStreams(metadata),
-                    audio.isEmpty() ? List.of() : List.copyOf(audio.subList(1, audio.size())));
+                    audio.isEmpty() ? List.of() : List.copyOf(audio.subList(1, audio.size())), fontStreams(metadata));
         } catch (IOException error) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Unable to read archived media index", error);
         }
@@ -192,10 +226,10 @@ class OnDemandDashService {
         List<SubtitleMetadata> subtitles = new ArrayList<>(index.subtitles());
         for (Path subtitle : externalSubtitles) {
             String filename = subtitle.getFileName().toString();
-            subtitles.add(new SubtitleMetadata("und", filename, null, subtitle));
+            subtitles.add(new SubtitleMetadata("und", filename, null, subtitle, extension(filename)));
         }
         return new MediaIndex(index.keyframes(), index.duration(), index.video(), index.audio(), index.size(),
-                List.copyOf(subtitles), index.additionalAudio());
+                List.copyOf(subtitles), index.additionalAudio(), index.fonts());
     }
 
     private static int embeddedSubtitleTrack(MediaIndex index, int subtitle) {
@@ -266,7 +300,24 @@ class OnDemandDashService {
             if ("subtitle".equals(stream.path("codec_type").asText())) {
                 String language = stream.path("tags").path("language").asText("und");
                 result.add(new SubtitleMetadata(language,
-                        stream.path("tags").path("title").asText(language), track++, null));
+                        stream.path("tags").path("title").asText(language), track++, null,
+                        stream.path("codec_name").asText("unknown")));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static List<FontMetadata> fontStreams(JsonNode metadata) {
+        List<FontMetadata> result = new ArrayList<>();
+        for (JsonNode stream : metadata.path("streams")) {
+            String codec = stream.path("codec_name").asText("");
+            String mimeType = stream.path("tags").path("mimetype").asText("");
+            String filename = stream.path("tags").path("filename").asText("");
+            if ("attachment".equals(stream.path("codec_type").asText())
+                    && (Set.of("ttf", "otf").contains(codec) || mimeType.startsWith("font/")
+                    || mimeType.contains("truetype") || mimeType.contains("opentype")
+                    || filename.toLowerCase(Locale.ROOT).matches(".*\\.(ttf|otf|woff2?)"))) {
+                result.add(new FontMetadata(stream.path("index").asInt(), filename, mimeType));
             }
         }
         return List.copyOf(result);
@@ -280,6 +331,16 @@ class OnDemandDashService {
     void createExternalSubtitle(Path source, Path output) {
         run(new ArrayList<>(List.of(ffmpeg, "-v", "error", "-y", "-i", source.toString(),
                 "-f", "webvtt", output.toString())), SEGMENT_TIMEOUT);
+    }
+
+    void createAssSubtitle(Path source, int track, Path output) {
+        run(new ArrayList<>(List.of(ffmpeg, "-v", "error", "-y", "-i", source.toString(),
+                "-map", "0:s:" + track, "-f", "ass", output.toString())), SUBTITLE_TIMEOUT);
+    }
+
+    void createFont(Path source, int track, Path output) {
+        run(new ArrayList<>(List.of(ffmpeg, "-v", "error", "-y", "-dump_attachment:" + track, output.toString(),
+                "-i", source.toString(), "-t", "0", "-f", "null", "-")), SUBTITLE_TIMEOUT);
     }
 
     void createInit(Path source, boolean video, Path output) {
@@ -647,6 +708,11 @@ class OnDemandDashService {
         };
     }
 
+    private static String extension(String filename) {
+        int dot = filename.lastIndexOf('.');
+        return dot < 0 ? "" : filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
     private static String seconds(double value) {
         return String.format(Locale.ROOT, "%.3f", value);
     }
@@ -790,7 +856,12 @@ class OnDemandDashService {
     }
 
     record MediaIndex(List<Double> keyframes, double duration, StreamMetadata video, StreamMetadata audio, long size,
-            List<SubtitleMetadata> subtitles, List<StreamMetadata> additionalAudio) {
+            List<SubtitleMetadata> subtitles, List<StreamMetadata> additionalAudio, List<FontMetadata> fonts) {
+        MediaIndex(List<Double> keyframes, double duration, StreamMetadata video, StreamMetadata audio, long size,
+                List<SubtitleMetadata> subtitles, List<StreamMetadata> additionalAudio) {
+            this(keyframes, duration, video, audio, size, subtitles, additionalAudio, List.of());
+        }
+
         MediaIndex(List<Double> keyframes, double duration, StreamMetadata video, StreamMetadata audio, long size,
                 List<SubtitleMetadata> subtitles) {
             this(keyframes, duration, video, audio, size, subtitles, List.of());
@@ -827,9 +898,20 @@ class OnDemandDashService {
         }
     }
 
-    record SubtitleMetadata(String language, String title, Integer embeddedTrack, Path externalSource) {
+    record SubtitleMetadata(String language, String title, Integer embeddedTrack, Path externalSource, String codec) {
         SubtitleMetadata(String language, String title) {
-            this(language, title, null, null);
+            this(language, title, null, null, null);
         }
+
+        SubtitleMetadata(String language, String title, Integer embeddedTrack, Path externalSource) {
+            this(language, title, embeddedTrack, externalSource, null);
+        }
+
+        boolean ass() {
+            return "ass".equals(codec) || "ssa".equals(codec);
+        }
+    }
+
+    record FontMetadata(int track, String filename, String mimeType) {
     }
 }

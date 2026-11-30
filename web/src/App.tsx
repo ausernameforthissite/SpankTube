@@ -1952,6 +1952,7 @@ export default function App() {
               </div>}
               {videoElement && controlsOverlayVisible && controlsReady && <PlayerControls
                 video={videoElement} player={playerRef.current} position={playbackPosition}
+                preferenceKey={watchId ? `youtube:${watchId}` : ""}
                 sponsorSegments={video?.sponsorBlock || []} autoplay={settings.autoplay}
                 qualityTracks={qualityTracks} selectedQuality={selectedQuality} playbackRate={playbackRate} theater={theater}
                 onTogglePlayback={togglePlayback} onSeek={seekTo} onSelectQuality={selectQuality}

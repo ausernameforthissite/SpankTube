@@ -62,6 +62,8 @@ class ArchivePlaybackService {
                     MediaType type = filename.endsWith(".webm") ? MediaType.parseMediaType("video/webm")
                             : filename.endsWith(".m4s") ? MediaType.parseMediaType("video/mp4")
                             : filename.endsWith(".vtt") ? MediaType.parseMediaType("text/vtt")
+                            : filename.endsWith(".ass") ? MediaType.parseMediaType("text/x-ass")
+                            : filename.endsWith(".json") ? MediaType.APPLICATION_JSON
                             : MediaType.APPLICATION_OCTET_STREAM;
                     return ResponseEntity.ok().contentType(type).contentLength(Files.size(file.getFile().toPath()))
                             .cacheControl(CacheControl.maxAge(Duration.ofHours(1))).body(file);

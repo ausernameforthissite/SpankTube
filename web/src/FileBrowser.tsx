@@ -107,11 +107,13 @@ export function FileBrowser({ apiFetch, ensureAccessToken, settings, settingsLoa
         destroyRef.current = null;
         await previous;
       }
-      instance = new shaka.Player();
-      playerRef.current = instance;
-      instance.setVideoContainer(videoElement.parentElement);
-      instance.configure("textDisplayFactory", () => new SubtitleDisplayer(videoElement, videoElement.parentElement));
-      await instance.attach(videoElement);
+      const created = new shaka.Player();
+      instance = created;
+      playerRef.current = created;
+      created.setVideoContainer(videoElement.parentElement);
+      created.configure("textDisplayFactory", () => new SubtitleDisplayer(videoElement, videoElement.parentElement,
+        created, ensureAccessToken, onError, MEDIA_BASE_URL));
+      await created.attach(videoElement);
       instance.configure("streaming.retryParameters.timeout", 300_000);
       instance.configure("streaming.retryParameters.connectionTimeout", 60_000);
       instance.configure("streaming.retryParameters.stallTimeout", 30_000);
@@ -232,7 +234,7 @@ export function FileBrowser({ apiFetch, ensureAccessToken, settings, settingsLoa
             onPause={() => setStatus("Пауза")}
             onWaiting={() => setStatus("Буферизация…")} />
           {videoElement && ready && <PlayerControls video={videoElement} player={player} position={position}
-            sponsorSegments={[]} autoplay={settings.autoplay} qualityTracks={qualityTracks}
+            preferenceKey={`file:${selected.id}`} sponsorSegments={[]} autoplay={settings.autoplay} qualityTracks={qualityTracks}
             selectedQuality={selectedQuality} playbackRate={playbackRate} theater={theater}
             onTogglePlayback={() => void togglePlayback()}
             onSeek={value => { videoElement.currentTime = value; setPosition(value); }}

@@ -49,7 +49,7 @@ data:
             proxy_read_timeout 900s;
         }
     
-        location ~ ^/media/files/[^/]+/segments/subtitle-[0-9]+\.vtt$ {
+        location ~ ^/media/files/[^/]+/segments/subtitle-[0-9]+\.(vtt|ass)$ {
             proxy_pass $gateway;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
